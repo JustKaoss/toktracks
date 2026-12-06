@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#0c0c10">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="TokTracks">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-192.png">
+<link rel="stylesheet" href="style.css?v=1">
+<title>TokTracks</title>
+</head>
+<body>
+<main id="view"></main>
+
+<div id="mini" class="mini hidden" data-action="open-np">
+  <div class="mini-progress"><i id="miniBar"></i></div>
+  <div class="cover sm" id="miniCover"></div>
+  <div class="meta">
+    <div class="t" id="miniTitle"></div>
+    <div class="s" id="miniArtist"></div>
+  </div>
+  <button class="icon" data-action="like-current" id="miniLike" aria-label="Like"></button>
+  <button class="icon big" data-action="toggle-play" id="miniPlay" aria-label="Play"></button>
+</div>
+
+<nav class="tabs">
+  <button data-action="go" data-view="library" aria-label="Library"></button>
+  <button data-action="go" data-view="playlists" aria-label="Playlists"></button>
+  <button data-action="go" data-view="add" aria-label="Add"></button>
+</nav>
+
+<section id="np" class="np" aria-hidden="true">
+  <div class="np-bg" id="npBg"></div>
+  <div class="np-inner">
+    <header class="np-head">
+      <button class="icon" data-action="close-np" id="npDown" aria-label="Close"></button>
+      <div class="np-from"><span>Playing from</span><b id="npCtx">Your Tracks</b></div>
+      <button class="icon" data-action="np-menu" id="npMore" aria-label="More"></button>
+    </header>
+    <div class="np-cover" id="npCover"></div>
+    <div class="np-info">
+      <div class="meta">
+        <div class="np-title" id="npTitle"></div>
+        <div class="np-artist" id="npArtist"></div>
+      </div>
+      <button class="icon" data-action="like-current" id="npLike" aria-label="Like"></button>
+    </div>
+    <div class="seek">
+      <input type="range" id="seek" min="0" max="1000" value="0" aria-label="Seek">
+      <div class="times"><span id="tCur">0:00</span><span id="tDur">0:00</span></div>
+    </div>
+    <div class="controls">
+      <button class="icon" data-action="shuffle" id="btnShuffle" aria-label="Shuffle"></button>
+      <button class="icon lg" data-action="prev" id="btnPrev" aria-label="Previous"></button>
+      <button class="playbtn" data-action="toggle-play" id="btnPlay" aria-label="Play"></button>
+      <button class="icon lg" data-action="next" id="btnNext" aria-label="Next"></button>
+      <button class="icon" data-action="repeat" id="btnRepeat" aria-label="Repeat"></button>
+    </div>
+    <div class="np-foot">
+      <button class="chip" data-action="show-queue" id="btnQueue"></button>
+    </div>
+  </div>
+</section>
+
+<div id="sheetWrap" class="sheet-wrap">
+  <div class="backdrop" data-action="close-sheet"></div>
+  <div class="sheet" id="sheet"></div>
+</div>
+<div id="toast" class="toast"></div>
+<audio id="audio" preload="auto" playsinline></audio>
+<script src="db.js?v=1"></script>
+<script src="extract.js?v=1"></script>
+<script src="app.js?v=1"></script>
+</body>
+</html>
