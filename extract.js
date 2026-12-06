@@ -38,12 +38,21 @@ const Extract = (() => {
         else { w.terminate(); reject(new Error("Couldn't convert that sound.")); }
       };
       w.onerror = () => { w.terminate(); reject(new Error("Couldn't convert that sound.")); };
-      w.postMessage({ channels, sampleRate: audio.sampleRate, kbps: 128 }, channels.map((c) => c.buffer));
+      w.postMessage({ channels, sampleRate: audio.sampleRate, kbps: 192 }, channels.map((c) => c.buffer));
     });
     return { blob, duration: audio.duration };
   }
 
-  // grab a still frame from a video file to use as cover art
+  // best quality: copy TikTok's AAC sound exactly (no re-encoding); MP3 only as a fallback
+  async function bestAudio(arrayBuffer, onStatus) {
+    const copy = typeof Remux !== "undefined" && Remux.toM4a(arrayBuffer);
+    if (copy && copy.duration > 0) {
+      return { blob: new Blob([copy.bytes], { type: "audio/mp4" }), duration: copy.duration };
+    }
+    return toMp3(arrayBuffer, onStatus);
+  }
+
+  // grab a sharp, square still frame from the video to use as cover art
   function frameFromVideo(file) {
     return new Promise((resolve) => {
       if (!/^video\//.test(file.type)) return resolve(null);
@@ -55,13 +64,16 @@ const Extract = (() => {
       v.muted = true;
       v.playsInline = true;
       v.preload = "auto";
-      v.onloadeddata = () => { v.currentTime = Math.min(0.5, (v.duration || 1) / 2); };
+      v.onloadeddata = () => { v.currentTime = Math.min(1, (v.duration || 1) * 0.25); };
       v.onseeked = () => {
         try {
+          const w = v.videoWidth, h = v.videoHeight;
+          if (!w || !h) return finish(null);
+          const side = Math.min(w, h);
           const c = document.createElement("canvas");
-          c.width = 360;
-          c.height = Math.round(360 * (v.videoHeight / v.videoWidth)) || 640;
-          c.getContext("2d").drawImage(v, 0, 0, c.width, c.height);
+          c.width = c.height = Math.min(720, side);
+          // centre square crop (TikToks are tall)
+          c.getContext("2d").drawImage(v, (w - side) / 2, (h - side) / 2, side, side, 0, 0, c.width, c.height);
           c.toBlob((b) => { clearTimeout(timer); finish(b); }, "image/jpeg", 0.82);
         } catch { finish(null); }
       };
@@ -99,21 +111,26 @@ const Extract = (() => {
     const isPhotoPost = Array.isArray(d.images) && d.images.length > 0;
     // video: take the sound from the video itself (what you actually hear);
     // photo slideshows have no video, so use their sound
-    const mediaUrl = abs(isPhotoPost ? d.music : d.play || d.wmplay || d.hdplay);
-    if (!mediaUrl) throw new Error("That TikTok has no sound to grab.");
+    // HD video first (TikTok gives it better sound on many videos), then the normal one
+    const sources = (isPhotoPost ? [d.music] : [d.hdplay, d.play, d.wmplay]).map(abs).filter(Boolean);
+    if (!sources.length) throw new Error("That TikTok has no sound to grab.");
     onStatus("Downloading…");
-    let buf;
-    try {
-      const r = await fetch(mediaUrl);
-      if (!r.ok) throw new Error();
-      buf = await r.arrayBuffer();
-    } catch {
-      throw new Error("Couldn't download that video. Try again, or use Save video instead.");
+    let buf = null;
+    for (const src of [...new Set(sources)]) {
+      try {
+        const r = await fetch(src);
+        if (r.ok) { buf = await r.arrayBuffer(); break; }
+      } catch {}
     }
-    const [{ blob, duration }, cover] = await Promise.all([
-      toMp3(buf, onStatus),
-      fetch(abs(d.cover || d.origin_cover)).then((r) => (r.ok ? r.blob() : null)).catch(() => null),
-    ]);
+    if (!buf) throw new Error("Couldn't download that video. Try again, or use Save video instead.");
+    const video = new Blob([buf], { type: "video/mp4" }); // keep a copy: MP3 fallback consumes buf
+    const { blob, duration } = await bestAudio(buf, onStatus);
+    onStatus("Making the cover…");
+    let cover = isPhotoPost ? null : await frameFromVideo(video);
+    if (!cover) {
+      const art = isPhotoPost && d.images[0] ? d.images[0] : d.origin_cover || d.cover;
+      cover = await fetch(abs(art)).then((r) => (r.ok ? r.blob() : null)).catch(() => null);
+    }
     const mi = d.music_info || {};
     const sound = (mi.title || "").trim();
     const uploader = (d.author && (d.author.unique_id || d.author.nickname)) || "TikTok";
@@ -131,10 +148,28 @@ const Extract = (() => {
     };
   }
 
+  async function toMp3Duration(buf) {
+    try {
+      const Ctx = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+      return (await new Ctx(1, 44100, 44100).decodeAudioData(buf.slice(0))).duration;
+    } catch { return 0; }
+  }
+
   async function fromFile(file, onStatus) {
     onStatus("Reading the video…");
     const buf = await file.arrayBuffer();
-    const [{ blob, duration }, cover] = await Promise.all([toMp3(buf, onStatus), frameFromVideo(file)]);
+    const result = typeof Remux !== "undefined" && Remux.toM4a(buf);
+    let blob, duration;
+    if (result && result.duration > 0) {
+      blob = new Blob([result.bytes], { type: "audio/mp4" });
+      duration = result.duration;
+    } else if (/^audio\/(mpeg|mp3|aac|wav|x-wav|x-m4a|mp4)$/.test(file.type) && document.createElement("audio").canPlayType(file.type)) {
+      blob = file.slice(0, file.size, file.type); // already a playable audio file: keep it as is
+      duration = (await toMp3Duration(buf)) || 0;
+    } else {
+      ({ blob, duration } = await toMp3(buf, onStatus));
+    }
+    const cover = await frameFromVideo(file);
     const base = file.name.replace(/\.[^.]+$/, "").replace(/[_]+/g, " ").trim();
     const generic = !base || /^(img|rpreplay|trim|video|v\d|\d)|^[0-9a-f-]{12,}$/i.test(base);
     return {
@@ -143,5 +178,5 @@ const Extract = (() => {
     };
   }
 
-  return { fromLink, fromFile, findUrl };
+  return { fromLink, fromFile, findUrl, lookup };
 })();
