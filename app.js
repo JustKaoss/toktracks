@@ -710,6 +710,7 @@ async function runJobs() {
         id: newId(), title: res.title || `TikTok sound ${lib.tracks.length + 1}`, artist: res.artist,
         duration: Math.round(res.duration * 10) / 10, source: res.source, source_id: res.source_id,
         description: res.description, sound: res.sound, liked: false, added: Date.now(), q: 2,
+        lv: res.gainDb, lufs: res.lufs,
       };
       await DB.put("audio", res.audio, t.id);
       if (res.cover) await DB.put("covers", res.cover, t.id);
@@ -738,6 +739,36 @@ async function runJobs() {
   working = false;
 }
 
+async function replaceAudio(t, blob) {
+  await DB.put("audio", blob, t.id);
+  const playingThis = P.queue[P.idx] === t.id && audio.src; // keep the current song's URL alive
+  if (!playingThis && audioUrls.has(t.id)) URL.revokeObjectURL(audioUrls.get(t.id));
+  audioUrls.set(t.id, URL.createObjectURL(blob));
+}
+
+// songs added before volume leveling: measure them and turn the loud ones down
+async function levelOldTracks() {
+  let turnedDown = 0;
+  for (const t of lib.tracks.filter((x) => x.lv === undefined)) {
+    if (working) await new Promise((r) => { const iv = setInterval(() => { if (!working) { clearInterval(iv); r(); } }, 1000); });
+    try {
+      const blob = await DB.get("audio", t.id);
+      if (!blob) continue;
+      const res = await Extract.level(blob, () => {});
+      if (res.gainDb < 0) { await replaceAudio(t, res.blob); turnedDown++; }
+      await saveTrack(t, { lv: res.gainDb, lufs: res.lufs });
+    } catch {
+      await saveTrack(t, { lv: 0 }); // couldn't measure: leave it alone
+    }
+  }
+  if (turnedDown) toast(`Evened out the volume on ${plural(turnedDown, "song")}`);
+}
+
+async function maintainLibrary() {
+  await upgradeOldTracks();
+  await levelOldTracks();
+}
+
 // songs added before the quality update: quietly re-fetch them in HD with exact audio
 async function upgradeOldTracks() {
   const old = lib.tracks.filter((t) => !t.q && t.source);
@@ -748,16 +779,13 @@ async function upgradeOldTracks() {
     if (working) await new Promise((r) => { const iv = setInterval(() => { if (!working) { clearInterval(iv); r(); } }, 1000); });
     try {
       const res = await Extract.fromLink(t.source, () => {});
-      await DB.put("audio", res.audio, t.id);
+      await replaceAudio(t, res.audio);
       if (res.cover) await DB.put("covers", res.cover, t.id);
-      const playingThis = P.queue[P.idx] === t.id && audio.src;
-      if (!playingThis && audioUrls.has(t.id)) URL.revokeObjectURL(audioUrls.get(t.id));
-      audioUrls.set(t.id, URL.createObjectURL(res.audio));
       if (res.cover) {
         if (coverUrls.has(t.id)) URL.revokeObjectURL(coverUrls.get(t.id));
         coverUrls.set(t.id, URL.createObjectURL(res.cover));
       }
-      await saveTrack(t, { q: 2, duration: Math.round(res.duration * 10) / 10 });
+      await saveTrack(t, { q: 2, duration: Math.round(res.duration * 10) / 10, lv: res.gainDb, lufs: res.lufs });
       upgraded++;
     } catch {}
     await wait(1500); // the free TikTok service allows about 1 lookup per second
@@ -978,5 +1006,5 @@ async function setLike(id, liked) {
   }
   renderPlayer();
   renderProgress();
-  setTimeout(upgradeOldTracks, 3000);
+  setTimeout(maintainLibrary, 3000);
 })();

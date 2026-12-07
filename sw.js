@@ -1,7 +1,7 @@
 /* TokTracks service worker: makes the app itself open with no internet.
    (Your songs live in IndexedDB, so they never need the network.) */
-const VERSION = "tt-phone-v2";
-const FILES = ["./", "index.html", "style.css?v=2", "db.js?v=2", "remux.js?v=2", "extract.js?v=2", "app.js?v=2",
+const VERSION = "tt-phone-v3";
+const FILES = ["./", "index.html", "style.css?v=3", "db.js?v=3", "remux.js?v=3", "extract.js?v=3", "app.js?v=3",
   "encoder-worker.js", "lame.min.js", "manifest.webmanifest", "icon-180.png", "icon-192.png", "icon-512.png"];
 
 self.addEventListener("install", (e) => {

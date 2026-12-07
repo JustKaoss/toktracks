@@ -16,31 +16,112 @@ const Extract = (() => {
     return t;
   }
 
-  // ---- decode any audio/video file and re-encode the sound as MP3 ----
-  async function toMp3(arrayBuffer, onStatus) {
-    onStatus("Extracting the sound…");
-    const Ctx = window.OfflineAudioContext || window.webkitOfflineAudioContext;
-    const ctx = new Ctx(2, 44100, 44100); // decodes + resamples to 44.1 kHz
-    let audio;
+  const OfflineCtx = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+
+  async function decode(arrayBuffer) {
     try {
-      audio = await ctx.decodeAudioData(arrayBuffer);
+      return await new OfflineCtx(2, 44100, 44100).decodeAudioData(arrayBuffer); // resampled to 44.1 kHz
     } catch {
       throw new Error("Couldn't find any sound in that video.");
     }
-    const n = Math.min(audio.numberOfChannels, 2);
-    const channels = [];
-    for (let i = 0; i < n; i++) channels.push(new Float32Array(audio.getChannelData(i)));
-    const blob = await new Promise((resolve, reject) => {
+  }
+
+  // MP3 encoding runs in a worker so the app stays smooth
+  function encodeMp3(channels, sampleRate, kbps, onStatus, label) {
+    return new Promise((resolve, reject) => {
       const w = new Worker("encoder-worker.js");
       w.onmessage = (e) => {
-        if (e.data.progress !== undefined) onStatus(`Extracting the sound… ${Math.round(e.data.progress * 100)}%`);
+        if (e.data.progress !== undefined) onStatus(`${label} ${Math.round(e.data.progress * 100)}%`);
         else if (e.data.blob) { w.terminate(); resolve(e.data.blob); }
         else { w.terminate(); reject(new Error("Couldn't convert that sound.")); }
       };
       w.onerror = () => { w.terminate(); reject(new Error("Couldn't convert that sound.")); };
-      w.postMessage({ channels, sampleRate: audio.sampleRate, kbps: 192 }, channels.map((c) => c.buffer));
+      w.postMessage({ channels, sampleRate, kbps }, channels.map((c) => c.buffer));
     });
+  }
+
+  const channelsOf = (audio, gain = 1) => {
+    const out = [];
+    for (let i = 0; i < Math.min(audio.numberOfChannels, 2); i++) {
+      const c = new Float32Array(audio.getChannelData(i));
+      if (gain !== 1) for (let k = 0; k < c.length; k++) c[k] *= gain;
+      out.push(c);
+    }
+    return out;
+  };
+
+  // ---- decode any audio/video file and re-encode the sound as MP3 (fallback only) ----
+  async function toMp3(arrayBuffer, onStatus) {
+    onStatus("Extracting the sound…");
+    const audio = await decode(arrayBuffer);
+    const blob = await encodeMp3(channelsOf(audio), audio.sampleRate, 192, onStatus, "Extracting the sound…");
     return { blob, duration: audio.duration };
+  }
+
+  // ---- volume leveling ----
+  // Loudness in LUFS, the way Spotify/YouTube measure it (ITU-R BS.1770: K-weighting,
+  // 400 ms blocks, absolute -70 gate and relative -10 gate).
+  const TARGET_LUFS = -14; // Spotify's normal level: anything louder gets turned down to this
+  // exact BS.1770 K-weighting (same coefficients as libebur128), at any sample rate
+  function kWeight(x, fs) {
+    const biquad = (inp, b, a) => {
+      const out = new Float32Array(inp.length);
+      let x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+      for (let i = 0; i < inp.length; i++) {
+        const x0 = inp[i];
+        const y0 = b[0] * x0 + b[1] * x1 + b[2] * x2 - a[1] * y1 - a[2] * y2;
+        x2 = x1; x1 = x0; y2 = y1; y1 = y0;
+        out[i] = y0;
+      }
+      return out;
+    };
+    let f0 = 1681.974450955533, G = 3.999843853973347, Q = 0.7071752369554196;
+    let K = Math.tan(Math.PI * f0 / fs);
+    const Vh = Math.pow(10, G / 20), Vb = Math.pow(Vh, 0.4996667741545416);
+    let a0 = 1 + K / Q + K * K;
+    const shelf = biquad(x,
+      [(Vh + Vb * K / Q + K * K) / a0, 2 * (K * K - Vh) / a0, (Vh - Vb * K / Q + K * K) / a0],
+      [1, 2 * (K * K - 1) / a0, (1 - K / Q + K * K) / a0]);
+    f0 = 38.13547087602444; Q = 0.5003270373238773;
+    K = Math.tan(Math.PI * f0 / fs);
+    a0 = 1 + K / Q + K * K;
+    return biquad(shelf, [1, -2, 1], [1, 2 * (K * K - 1) / a0, (1 - K / Q + K * K) / a0]);
+  }
+
+  async function loudness(audio) {
+    const sr = audio.sampleRate, n = audio.length, chs = Math.min(audio.numberOfChannels, 2);
+    if (n < sr * 0.4) return -Infinity;
+    const data = [];
+    for (let c = 0; c < chs; c++) data.push(kWeight(audio.getChannelData(c), sr));
+    const block = Math.round(0.4 * sr), hop = Math.round(0.1 * sr);
+    // running sums of squares make each 400 ms block cheap
+    const sq = new Float64Array(n + 1);
+    for (let i = 0; i < n; i++) {
+      let v = 0;
+      for (const d of data) v += d[i] * d[i];
+      sq[i + 1] = sq[i] + v;
+    }
+    const blocks = [];
+    for (let s = 0; s + block <= n; s += hop) blocks.push((sq[s + block] - sq[s]) / block);
+    const L = (x) => -0.691 + 10 * Math.log10(x);
+    const mean = (a) => a.reduce((x, y) => x + y, 0) / a.length;
+    let gated = blocks.filter((x) => x > 0 && L(x) > -70);
+    if (!gated.length) return -Infinity;
+    const rel = L(mean(gated)) - 10;
+    gated = gated.filter((x) => L(x) > rel);
+    return L(mean(gated));
+  }
+
+  // measure a song; if it's louder than the target, bake the turn-down into the file
+  async function level(blob, onStatus) {
+    const audio = await decode(await blob.arrayBuffer());
+    const lufs = await loudness(audio);
+    const gainDb = isFinite(lufs) ? Math.min(0, TARGET_LUFS - lufs) : 0;
+    if (gainDb > -1) return { blob, lufs, gainDb: 0 }; // close enough: keep the exact copy
+    onStatus("Evening out the volume…");
+    const gain = Math.pow(10, gainDb / 20);
+    const out = await encodeMp3(channelsOf(audio, gain), audio.sampleRate, 256, onStatus, "Evening out the volume…");
+    return { blob: out, lufs, gainDb };
   }
 
   // best quality: copy TikTok's AAC sound exactly (no re-encoding); MP3 only as a fallback
@@ -124,7 +205,9 @@ const Extract = (() => {
     }
     if (!buf) throw new Error("Couldn't download that video. Try again, or use Save video instead.");
     const video = new Blob([buf], { type: "video/mp4" }); // keep a copy: MP3 fallback consumes buf
-    const { blob, duration } = await bestAudio(buf, onStatus);
+    const best = await bestAudio(buf, onStatus);
+    const duration = best.duration;
+    const { blob, lufs, gainDb } = await level(best.blob, onStatus);
     onStatus("Making the cover…");
     let cover = isPhotoPost ? null : await frameFromVideo(video);
     if (!cover) {
@@ -143,7 +226,7 @@ const Extract = (() => {
       artist = "@" + uploader;
     }
     return {
-      title, artist, duration, audio: blob, cover,
+      title, artist, duration, audio: blob, cover, lufs, gainDb,
       source: url, source_id: String(d.id || ""), description: d.title || "", sound,
     };
   }
@@ -169,14 +252,16 @@ const Extract = (() => {
     } else {
       ({ blob, duration } = await toMp3(buf, onStatus));
     }
+    const leveled = await level(blob, onStatus);
     const cover = await frameFromVideo(file);
     const base = file.name.replace(/\.[^.]+$/, "").replace(/[_]+/g, " ").trim();
     const generic = !base || /^(img|rpreplay|trim|video|v\d|\d)|^[0-9a-f-]{12,}$/i.test(base);
     return {
-      title: generic ? "" : cleanTitle(base), artist: "Saved video", duration, audio: blob, cover,
+      title: generic ? "" : cleanTitle(base), artist: "Saved video", duration, audio: leveled.blob, cover,
+      lufs: leveled.lufs, gainDb: leveled.gainDb,
       source: null, source_id: "", description: "", sound: "",
     };
   }
 
-  return { fromLink, fromFile, findUrl, lookup };
+  return { fromLink, fromFile, findUrl, lookup, level, loudness, decode, TARGET_LUFS };
 })();
