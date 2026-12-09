@@ -36,6 +36,7 @@ const ICONS = {
   share: ["s", '<path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8M16 6l-4-4-4 4M12 2v13"/>'],
   moon: ["s", '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>'],
   clock: ["s", '<circle cx="12" cy="12" r="9.5"/><path d="M12 7v5l3 2"/>'],
+  disc: ["s", '<circle cx="12" cy="12" r="9.5"/><circle cx="12" cy="12" r="2.4"/><path d="M12 5.6a6.4 6.4 0 0 1 6.4 6.4"/>'],
 };
 const ic = (n, extra = "") => {
   const [k, d] = ICONS[n];
@@ -57,15 +58,19 @@ const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const isStandalone = () => window.navigator.standalone === true || matchMedia("(display-mode: standalone)").matches;
 const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+const rmq = matchMedia("(prefers-reduced-motion: reduce)");
+const RM = () => rmq.matches; // the phone asks for less motion
+const EASE = "cubic-bezier(.22,1,.36,1)";
+const SPRING = "cubic-bezier(.34,1.56,.64,1)";
 
 // object URLs for the audio + covers stored in IndexedDB
 const audioUrls = new Map();
 const coverUrls = new Map();
 const coverUrl = (t) => (t ? coverUrls.get(t.id) || null : null);
 
-function coverHTML(t, size = "", inner = "") {
+function coverHTML(t, size = "", inner = "", attrs = "") {
   const url = coverUrl(t);
-  return `<div class="cover ${size}" style="--h:${hue(t ? t.id : "x")}">${url ? `<img src="${url}" alt="" loading="lazy" decoding="async">` : ic("note")}${inner}</div>`;
+  return `<div class="cover ${size}" ${attrs} style="--h:${hue(t ? t.id : "x")}">${url ? `<img src="${url}" alt="" loading="lazy" decoding="async">` : ic("note")}${inner}</div>`;
 }
 
 // the most colourful (or average) colour of a cover, darkened for backgrounds
@@ -165,6 +170,7 @@ async function deleteTrack(id) {
   for (const m of [audioUrls, coverUrls]) {
     if (m.has(id)) { URL.revokeObjectURL(m.get(id)); m.delete(id); }
   }
+  Viz.forget(id);
   lib.tracks = lib.tracks.filter((t) => t.id !== id);
 }
 
@@ -256,6 +262,7 @@ function next(auto = false) {
     audio.play();
     return;
   }
+  M.dir = 1;
   if (P.idx < P.queue.length - 1) {
     P.idx++;
     return loadAndPlay();
@@ -273,6 +280,7 @@ function prev() {
     return;
   }
   P.idx--;
+  M.dir = -1;
   loadAndPlay();
 }
 
@@ -405,9 +413,11 @@ if ("mediaSession" in navigator) {
 }
 
 // -------------------------------------------------------- player render --
-function setIcon(el, name, label) {
-  if (el.dataset.ic !== name) { el.innerHTML = ic(name); el.dataset.ic = name; }
-  if (label) el.setAttribute("aria-label", label);
+// play and pause live in the same button and morph into each other
+function setPP(el, playing) {
+  if (!el.dataset.pp) { el.innerHTML = `<span class="pp">${ic("play", "i-play")}${ic("pause", "i-pause")}</span>`; el.dataset.pp = "1"; }
+  el.classList.toggle("is-playing", playing);
+  el.setAttribute("aria-label", playing ? "Pause" : "Play");
 }
 
 let artShownFor = null;
@@ -416,8 +426,12 @@ function renderPlayer() {
   $("#mini").classList.toggle("hidden", !t);
   const playing = !audio.paused;
   np.classList.toggle("paused", !playing);
-  setIcon($("#miniPlay"), playing ? "pause" : "play", playing ? "Pause" : "Play");
-  setIcon($("#btnPlay"), playing ? "pause" : "play", playing ? "Pause" : "Play");
+  np.classList.toggle("is-vinyl", vinyl);
+  setPP($("#miniPlay"), playing);
+  setPP($("#btnPlay"), playing);
+  const vb = $("#btnVinyl");
+  vb.classList.toggle("on", vinyl);
+  vb.setAttribute("aria-pressed", String(vinyl));
   const sh = $("#btnShuffle");
   sh.classList.toggle("on", P.shuffle);
   sh.setAttribute("aria-pressed", String(P.shuffle));
@@ -428,25 +442,35 @@ function renderPlayer() {
   $("#btnQueue").innerHTML = `${ic("queue")}<span>Up next · ${Math.max(0, P.queue.length - P.idx - 1)}</span>`;
   renderSleep();
   if (!t) return;
-  if (artShownFor !== t.id) {
+  const changed = artShownFor !== t.id;
+  let swap = false;
+  if (changed) {
+    swap = artShownFor !== null; // not on the very first song after opening the app
     artShownFor = t.id;
-    $("#miniCover").outerHTML = coverHTML(t, "sm").replace('class="cover sm"', 'class="cover sm" id="miniCover"');
-    $("#npCover").innerHTML = coverHTML(t);
-    const bg = $("#npBgImg"), url = coverUrl(t);
-    if (url) { bg.src = url; bg.hidden = false; } else bg.hidden = true;
+    const url = coverUrl(t);
+    $("#miniCover").outerHTML = coverHTML(t, "sm", "", 'id="miniCover"');
+    $("#npCoverArt").outerHTML = coverHTML(t, "", "", 'id="npCoverArt"');
+    $("#npLabel").innerHTML = url ? `<img src="${url}" alt="">` : "";
+    $("#npLabel").style.setProperty("--h", hue(t.id));
     tintFromCover(t);
+    Viz.art(url).then((a) => { if (artShownFor === t.id) setArt(a); });
+    if (np.classList.contains("open")) loadViz(t);
   }
   $("#miniTitle").textContent = t.title;
   $("#miniArtist").textContent = t.artist;
-  $("#npTitle").textContent = t.title;
+  marquee($("#npTitle"), t.title);
   $("#npArtist").textContent = t.artist;
   $("#npCtx").textContent = P.ctx;
   for (const el of [$("#miniLike"), $("#npLike")]) {
-    el.innerHTML = ic(t.liked ? "heartf" : "heart");
+    const k = t.liked ? "1" : "0";
+    if (el.dataset.liked !== k) { el.dataset.liked = k; el.innerHTML = ic(t.liked ? "heartf" : "heart"); }
     el.classList.toggle("liked", !!t.liked);
     el.setAttribute("aria-pressed", String(!!t.liked));
   }
   document.title = playing ? `${t.title} · TokTracks` : "TokTracks";
+  if (swap) trackSwap();
+  paintArt();
+  kick();
 }
 
 let seeking = false;
@@ -457,28 +481,36 @@ function renderProgress() {
   $("#miniBar").style.width = pct + "%";
   if (!seeking) {
     $("#seek").value = Math.round(pct * 10);
-    $("#seek").style.setProperty("--p", pct + "%");
     $("#tCur").textContent = fmt(c);
     $("#seek").setAttribute("aria-valuetext", `${fmt(c)} of ${fmt(d)}`);
   }
   $("#tDur").textContent = fmt(d);
+  if (!M.raf) drawWave();
   if ("mediaSession" in navigator && d && isFinite(d)) {
     try { navigator.mediaSession.setPositionState({ duration: d, position: Math.min(c, d), playbackRate: 1 }); } catch {}
   }
 }
+// the slider is still there for VoiceOver and keyboards; fingers use the waveform (see motion)
 const seek = $("#seek");
+let scrubFrac = 0;
 seek.addEventListener("input", () => {
   seeking = true;
-  seek.style.setProperty("--p", seek.value / 10 + "%");
-  $("#tCur").textContent = fmt((seek.value / 1000) * (audio.duration || 0));
+  scrubFrac = seek.value / 1000;
+  $("#tCur").textContent = fmt(scrubFrac * (audio.duration || 0));
+  drawWave();
 });
 seek.addEventListener("change", () => {
   if (audio.duration) audio.currentTime = (seek.value / 1000) * audio.duration;
   seeking = false;
+  drawWave();
 });
 
 function tintFromCover(t) {
-  const apply = (c) => { np.style.setProperty("--tint", c); $("#mini").style.setProperty("--tint", c); };
+  const apply = (c) => {
+    np.style.setProperty("--tint", c);
+    $("#mini").style.setProperty("--tint", c);
+    document.documentElement.style.setProperty("--now", c); // the aura behind every page
+  };
   const url = coverUrl(t);
   apply((url && colors.get(url)) || `hsl(${hue(t.id)} 45% 28%)`);
   if (url && !colors.has(url)) dominantColor(url).then((c) => { if (c && current() === t) apply(c); });
@@ -497,27 +529,50 @@ function refreshRows() {
 
 // ----------------------------------------------------------- now playing --
 let lastFocus = null;
+const artEl = () => (vinyl ? $("#npDisc") : $("#npCoverArt"));
+const miniShown = () => !$("#mini").classList.contains("hidden");
+
 function openNP() {
+  if (np.classList.contains("open")) return;
   lastFocus = document.activeElement;
+  const t = current();
   np.classList.add("open");
   np.setAttribute("aria-hidden", "false");
+  document.body.classList.add("np-open"); // the page underneath can stop animating
   renderSleep();
+  if (t) { loadViz(t); fitMarquee($("#npTitle")); }
+  // the mini player's cover grows into the big one while the screen slides up
+  const mini = $("#miniCover");
+  if (t && !RM() && miniShown()) {
+    const big = artEl();
+    const off = np.getBoundingClientRect().top; // the screen is still at the bottom, about to slide up
+    const r = big.getBoundingClientRect();
+    fly(big, mini.getBoundingClientRect(), new DOMRect(r.left, r.top - off, r.width, r.height),
+      { dur: 440, r0: 6, r1: radiusOf(big, r.width), hide: [mini, big] });
+  }
+  kick();
 }
 function closeNP() {
+  if (np.classList.contains("open") && current() && !RM() && miniShown()) {
+    const big = artEl(), mini = $("#miniCover");
+    const r = big.getBoundingClientRect(); // wherever your finger left it
+    if (r.width && r.top < innerHeight) fly(big, r, mini.getBoundingClientRect(), { dur: 400, r0: radiusOf(big, r.width), r1: 6, hide: [mini, big] });
+  }
   np.classList.remove("open");
   np.setAttribute("aria-hidden", "true");
+  document.body.classList.remove("np-open");
   np.style.transform = "";
   if (lastFocus && lastFocus.focus) lastFocus.focus({ preventScroll: true });
 }
 
-// swipe the cover left/right to skip; pull the screen down to close
+// swipe the cover left/right to skip; pull the screen down to close; double-tap the cover to like
 (() => {
   const box = $("#npCover");
-  let g = null;
+  let g = null, lastTap = null;
   np.addEventListener("touchstart", (e) => {
-    if (e.touches.length > 1 || e.target.closest("#seek, button")) { g = null; return; }
+    if (e.touches.length > 1 || e.target.closest(".seek, button")) { g = null; return; }
     const t = e.touches[0];
-    g = { x0: t.clientX, y0: t.clientY, dx: 0, dy: 0, axis: null, onCover: !!e.target.closest("#npCover") };
+    g = { x0: t.clientX, y0: t.clientY, dx: 0, dy: 0, axis: null, onCover: !!e.target.closest("#npArt") };
   }, { passive: true });
   np.addEventListener("touchmove", (e) => {
     if (!g) return;
@@ -550,22 +605,41 @@ function closeNP() {
         box.style.opacity = "";
       }
     }
+    if (!g.axis && g.onCover) {
+      const now = Date.now();
+      if (lastTap && now - lastTap.t < 330 && Math.hypot(g.x0 - lastTap.x, g.y0 - lastTap.y) < 40) {
+        lastTap = null;
+        doubleTapLike(g.x0, g.y0);
+      } else lastTap = { t: now, x: g.x0, y: g.y0 };
+    }
     g = null;
   };
   np.addEventListener("touchend", end);
   np.addEventListener("touchcancel", end);
+  $("#npArt").addEventListener("dblclick", (e) => doubleTapLike(e.clientX, e.clientY));
 })();
+
+let lastDouble = 0;
+function doubleTapLike(x, y) {
+  const t = current();
+  if (!t || Date.now() - lastDouble < 500) return;
+  lastDouble = Date.now();
+  heartPop(x, y);
+  if (!t.liked) setLike(t.id, true);
+}
 
 function swipeSkip(dir) {
   const box = $("#npCover");
   const w = box.offsetWidth || 300;
+  M.dir = dir;
+  M.swiped = true;
   box.style.transition = "transform 170ms ease-in, opacity 170ms";
   box.style.transform = `translateX(${-dir * w}px) rotate(${-dir * 8}deg)`;
   box.style.opacity = "0";
   setTimeout(() => {
     if (dir > 0) next(false);
-    else if (P.idx > 0) { P.idx--; loadAndPlay(); }
-    else audio.currentTime = 0;
+    else if (P.idx > 0) { P.idx--; M.dir = -1; loadAndPlay(); }
+    else { audio.currentTime = 0; M.swiped = false; }
     box.style.transition = "none";
     box.style.transform = `translateX(${dir * w * 0.45}px)`;
     void box.offsetWidth;
@@ -575,6 +649,486 @@ function swipeSkip(dir) {
     setTimeout(() => { box.style.transition = ""; }, 450);
   }, 170);
 }
+
+// ---------------------------------------------------------------- motion --
+// Each song is read once (viz.js) for its beat, spectrum and waveform. While Now Playing is open, one frame loop
+// turns that into the cover's pulse and glow, the breathing background, the spinning record, the ring and the live
+// waveform. It sleeps whenever Now Playing is closed or nothing is moving, so it costs nothing in the background.
+let vinyl = localStorage.getItem("tt-vinyl") === "1";
+const M = {
+  data: null, forId: null, state: "idle", raf: 0, last: 0, lastF: -1,
+  bands: new Float32Array(Viz.BANDS), beat: 0, energy: 0, bass: 0, glow: 0.2,
+  angle: 0, spin: 0, grab: 0, reveal: 0, dir: 0, swiped: false,
+};
+const npArt = $("#npArt"), npGlow = $("#npGlow"), npBg = $("#npBg"), npDisc = $("#npDisc");
+const waveCv = $("#wave"), ringCv = $("#npRing");
+const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
+const backOut = (p) => { const k = 1.70158; return 1 + (k + 1) * Math.pow(p - 1, 3) + k * Math.pow(p - 1, 2); };
+
+function loadViz(t) {
+  if (M.forId === t.id) return;
+  M.forId = t.id;
+  M.data = null;
+  M.reveal = 0;
+  M.lastF = -1;
+  if ((t.duration || 0) > 600) { M.state = "none"; kick(); return; } // a very long upload: skip the analysis so the phone keeps its memory
+  M.state = "loading";
+  Viz.get(t.id, () => DB.get("audio", t.id)).then((d) => {
+    if (M.forId !== t.id) return;
+    M.data = d;
+    M.state = d ? "ready" : "none";
+    M.reveal = d ? performance.now() : 0;
+    kick();
+  });
+  kick();
+}
+
+function kick() {
+  if (!M.raf && np.classList.contains("open") && !document.hidden) { M.last = 0; M.raf = requestAnimationFrame(frame); }
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden) kick(); });
+window.addEventListener("resize", () => { if (np.classList.contains("open")) { drawWave(); if (vinyl) drawRing(); fitMarquee($("#npTitle")); } });
+
+function frame(now) {
+  M.raf = 0;
+  if (!np.classList.contains("open")) return;
+  const dt = M.last ? Math.min(0.05, (now - M.last) / 1000) : 1 / 60;
+  M.last = now;
+  const still = RM(), live = !audio.paused && !still;
+  const d = M.data, B = M.bands.length;
+  if (d && live) {
+    const fp = (audio.currentTime || 0) * d.fps;
+    const i = Math.min(d.n - 1, Math.max(0, Math.floor(fp))), j = Math.min(d.n - 1, i + 1), u = Math.min(1, fp - i);
+    for (let b = 0; b < B; b++) {
+      const v = (d.spec[i * B + b] * (1 - u) + d.spec[j * B + b] * u) / 255;
+      const s0 = M.bands[b];
+      M.bands[b] = s0 + (v - s0) * Math.min(1, dt * (v > s0 ? 30 : 9)); // quick to rise, slower to fall
+    }
+    let hit = 0; // a kick anywhere since the last frame counts, so none are missed
+    const from = M.lastF >= 0 && i >= M.lastF && i - M.lastF <= 4 ? M.lastF + 1 : i;
+    for (let k = from; k <= i; k++) hit = Math.max(hit, d.beat[k] / 255);
+    M.lastF = i;
+    M.beat = Math.max(M.beat - dt * 3.4, hit);
+  } else {
+    const fall = Math.max(0, 1 - dt * 5);
+    for (let b = 0; b < B; b++) M.bands[b] *= fall;
+    M.beat = Math.max(0, M.beat - dt * 3.4);
+    M.lastF = -1;
+  }
+  let e = 0, bass = 0;
+  for (let b = 0; b < B; b++) { e += M.bands[b]; if (b < 6) bass += M.bands[b]; }
+  M.energy = e / B;
+  M.bass = bass / 6;
+  const glowTo = audio.paused ? 0.2 : 0.4;
+  M.glow += (glowTo - M.glow) * Math.min(1, dt * 4);
+  // the record speeds up and slows down like a real turntable (33⅓ rpm)
+  const target = vinyl && live ? 200 : 0;
+  M.spin += (target - M.spin) * Math.min(1, dt * (target ? 2.4 : 1.5));
+  if (!target && M.spin < 0.4) M.spin = 0;
+  M.angle = (M.angle + M.spin * dt) % 360;
+  M.grab += ((seeking ? 1 : 0) - M.grab) * Math.min(1, dt * 14);
+
+  drawWave(now); // canvas reads first, style writes after
+  if (vinyl) drawRing();
+  paintArt();
+
+  const settling = M.beat > 0.003 || M.energy > 0.003 || M.spin > 0 || Math.abs(M.glow - glowTo) > 0.004 || Math.abs(M.grab - (seeking ? 1 : 0)) > 0.01;
+  const revealing = M.reveal && now - M.reveal < 1500;
+  const reading = M.state === "loading" && !still;
+  if (live || settling || revealing || reading || seeking) M.raf = requestAnimationFrame(frame);
+}
+
+function paintArt() {
+  const still = RM();
+  const k = still ? 0 : M.beat * 0.03 + M.bass * 0.012;
+  npArt.style.transform = k > 0.0005 ? `scale(${(1 + k).toFixed(4)})` : "";
+  npGlow.style.opacity = (M.glow + (still ? 0 : M.energy * 0.35 + M.beat * 0.25)).toFixed(3);
+  npGlow.style.transform = still ? "" : `scale(${(1 + M.beat * 0.07 + M.energy * 0.05).toFixed(4)})`;
+  npBg.style.transform = still || M.energy < 0.002 ? "" : `scale(${(1 + M.energy * 0.035).toFixed(4)})`;
+  npDisc.style.transform = `rotate(${M.angle.toFixed(2)}deg)`;
+}
+
+function fitCanvas(cv) {
+  const w = cv.clientWidth, h = cv.clientHeight;
+  if (!w || !h) return null;
+  const dpr = Math.min(3, window.devicePixelRatio || 1);
+  const W = Math.round(w * dpr), H = Math.round(h * dpr);
+  if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
+  const g = cv.getContext("2d");
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  return { g, w, h };
+}
+
+// the waveform scrubber: the song's own shape; the bars by the playhead dance; tap or drag anywhere to seek
+let waveH = null;
+function drawWave(now = performance.now()) {
+  if (!np.classList.contains("open")) return;
+  const c = fitCanvas(waveCv);
+  if (!c) return;
+  const { g, w, h } = c;
+  g.clearRect(0, 0, w, h);
+  const BW = 3, GAP = 2.2;
+  const n = Math.max(12, Math.floor((w + GAP) / (BW + GAP)));
+  const step = (w - BW) / (n - 1);
+  const d = M.data, t = current();
+  const dur = audio.duration && isFinite(audio.duration) ? audio.duration : (t && t.duration) || 0;
+  const pos = seeking ? scrubFrac : dur ? clamp01((audio.currentTime || 0) / dur) : 0;
+  const head = pos * w, mid = h / 2, maxH = h - 2;
+  const dance = RM() || audio.paused ? 0 : M.beat * 0.5 + M.energy * 0.25;
+  if (!waveH || waveH.length !== n) waveH = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    let v = 0.16;
+    if (d) {
+      const a = Math.floor((i / n) * d.wave.length), z = Math.max(a + 1, Math.floor(((i + 1) / n) * d.wave.length));
+      let m = 0;
+      for (let k = a; k < z; k++) if (d.wave[k] > m) m = d.wave[k];
+      const target = 0.14 + 0.86 * (m / 255);
+      const p = M.reveal && !RM() ? clamp01((now - M.reveal - i * 8) / 560) : 1; // grows in, left to right
+      v = 0.16 + (target - 0.16) * backOut(p);
+    }
+    const dist = Math.abs(i * step + BW / 2 - head) / (step * 4.5);
+    if (dist < 1) v *= 1 + dance * (1 - dist) * (1 - dist);
+    v *= 1 + M.grab * 0.16;
+    waveH[i] = Math.max(BW, Math.min(maxH, v * maxH));
+  }
+  const bars = (upto) => {
+    g.beginPath();
+    for (let i = 0; i < n; i++) {
+      const x = i * step + BW / 2;
+      if (x - BW > upto) break;
+      const hh = waveH[i] / 2 - BW / 2;
+      g.moveTo(x, mid - hh);
+      g.lineTo(x, mid + hh + 0.01);
+    }
+    g.stroke();
+  };
+  g.lineWidth = BW;
+  g.lineCap = "round";
+  g.strokeStyle = "rgba(255,255,255,.28)";
+  bars(w + BW);
+  g.save();
+  g.beginPath();
+  g.rect(0, 0, head, h);
+  g.clip();
+  g.strokeStyle = "#fff";
+  bars(head);
+  g.restore();
+  if (!d && M.state === "loading" && !RM()) { // reading the song: a soft shimmer runs across
+    const sx = ((now / 1100) % 1) * w * 1.6 - w * 0.3;
+    const gr = g.createLinearGradient(sx - 70, 0, sx + 70, 0);
+    gr.addColorStop(0, "rgba(255,255,255,0)");
+    gr.addColorStop(0.5, "rgba(255,255,255,.5)");
+    gr.addColorStop(1, "rgba(255,255,255,0)");
+    g.save();
+    g.globalCompositeOperation = "source-atop";
+    g.fillStyle = gr;
+    g.fillRect(0, 0, w, h);
+    g.restore();
+  }
+  if (M.grab > 0.02) { // the thumb, while your finger is on it
+    g.globalAlpha = M.grab;
+    g.fillStyle = "#fff";
+    g.beginPath();
+    g.arc(Math.min(w - 6, Math.max(6, head)), mid, 5 + 2 * M.grab, 0, Math.PI * 2);
+    g.fill();
+    g.globalAlpha = 1;
+  }
+}
+(() => {
+  const box = $("#waveBox");
+  const at = (e) => {
+    const r = waveCv.getBoundingClientRect();
+    scrubFrac = clamp01((e.clientX - r.left) / r.width);
+    $("#tCur").textContent = fmt(scrubFrac * (audio.duration || 0));
+    if (!M.raf) drawWave();
+  };
+  box.addEventListener("pointerdown", (e) => {
+    if (!current()) return;
+    seeking = true;
+    try { box.setPointerCapture(e.pointerId); } catch {}
+    at(e);
+    kick();
+  });
+  box.addEventListener("pointermove", (e) => { if (seeking && box.hasPointerCapture && box.hasPointerCapture(e.pointerId)) at(e); });
+  const up = (commit) => () => {
+    if (!seeking) return;
+    if (commit && audio.duration && isFinite(audio.duration)) audio.currentTime = scrubFrac * audio.duration;
+    seeking = false;
+    renderProgress();
+    kick();
+  };
+  box.addEventListener("pointerup", up(true));
+  box.addEventListener("pointercancel", up(false));
+})();
+
+// vinyl mode: a ring of light around the record, the song's spectrum mirrored (bass at the top)
+const RING_COLS = Array.from({ length: 36 }, (_, i) => { const u = i / 35; return `rgb(255,${Math.round(61 + 93 * u)},${Math.round(110 - 49 * u)})`; });
+function drawRing() {
+  const c = fitCanvas(ringCv);
+  if (!c) return;
+  const { g, w, h } = c;
+  g.clearRect(0, 0, w, h);
+  const cx = w / 2, cy = h / 2, half = Math.min(w, h) / 2;
+  const R0 = half * (0.33 / 0.56) + 7; // the record is 66% of the art, this canvas 112%
+  const room = half - R0 - 4;
+  const N = 72, B = M.bands.length;
+  g.lineCap = "round";
+  g.lineWidth = Math.max(2, ((2 * Math.PI * R0) / N) * 0.44);
+  for (let i = 0; i < N; i++) {
+    const k = i < N / 2 ? i : N - 1 - i;
+    const bp = (k / (N / 2 - 1)) * (B - 1), b0 = Math.floor(bp), b1 = Math.min(B - 1, b0 + 1), u = bp - b0;
+    const v = M.bands[b0] * (1 - u) + M.bands[b1] * u;
+    const len = 1 + Math.pow(v, 1.35) * room;
+    const a = (i / N) * Math.PI * 2 - Math.PI / 2 + Math.PI / N;
+    const ca = Math.cos(a), sa = Math.sin(a);
+    g.globalAlpha = 0.45 + 0.55 * v;
+    g.strokeStyle = RING_COLS[Math.round((k / (N / 2 - 1)) * 35)];
+    g.beginPath();
+    g.moveTo(cx + ca * R0, cy + sa * R0);
+    g.lineTo(cx + ca * (R0 + len), cy + sa * (R0 + len));
+    g.stroke();
+  }
+  g.globalAlpha = 1;
+}
+
+function toggleVinyl() {
+  vinyl = !vinyl;
+  localStorage.setItem("tt-vinyl", vinyl ? "1" : "0");
+  renderPlayer();
+  toast(vinyl ? "Vinyl mode" : "Cover art", "disc");
+  if (vinyl) drawRing();
+  kick();
+}
+
+// the soft copies of the cover: a glow behind it and a slowly turning background
+function setArt(a) {
+  if (a) { npGlow.src = a.glow; npGlow.hidden = false; } else npGlow.hidden = true;
+  const old = [...npBg.querySelectorAll(".bgl")];
+  if (a) {
+    const l = document.createElement("div");
+    l.className = "bgl";
+    l.innerHTML = `<img class="a" src="${a.bg}" alt=""><img class="b" src="${a.glow}" alt="">`;
+    npBg.appendChild(l);
+    if (RM() || !old.length) l.classList.add("in");
+    else requestAnimationFrame(() => requestAnimationFrame(() => l.classList.add("in")));
+    old.forEach((o) => setTimeout(() => o.remove(), 950));
+  } else old.forEach((o) => { o.classList.remove("in"); setTimeout(() => o.remove(), 950); });
+}
+
+// long titles glide sideways, then come round again
+function marquee(el, text) {
+  if (el.dataset.mq === text) return;
+  el.dataset.mq = text;
+  el.innerHTML = `<span class="mq"><span>${esc(text)}</span></span>`;
+  el.classList.remove("scrolling");
+  requestAnimationFrame(() => fitMarquee(el));
+}
+function fitMarquee(el) {
+  const inner = el.querySelector(".mq");
+  if (!inner) return;
+  const first = inner.firstElementChild;
+  const over = first.offsetWidth - (el.clientWidth - (el.classList.contains("scrolling") ? 10 : 0));
+  if (over > 2 && !RM()) {
+    if (inner.children.length < 2) inner.insertAdjacentHTML("beforeend", `<span aria-hidden="true">${esc(el.dataset.mq)}</span>`);
+    const dist = first.offsetWidth + 44;
+    inner.style.setProperty("--mq-d", `-${dist}px`);
+    inner.style.setProperty("--mq-t", `${(dist / 34 / 0.82).toFixed(2)}s`);
+    el.classList.remove("scrolling");
+    void el.offsetWidth; // start again from the beginning
+    el.classList.add("scrolling");
+  } else {
+    while (inner.children.length > 1) inner.lastElementChild.remove();
+    el.classList.remove("scrolling");
+  }
+}
+
+// a new song: titles slide in from the side you skipped towards, covers pop
+function trackSwap() {
+  const dir = M.dir || 1, swiped = M.swiped;
+  M.dir = 0;
+  M.swiped = false;
+  if (RM()) return;
+  const slide = (el, from, dur) => el && el.animate([{ transform: from, opacity: 0 }, { transform: "none", opacity: 1 }], { duration: dur, easing: EASE });
+  if (np.classList.contains("open")) {
+    slide($("#npTitle"), `translateX(${dir * 26}px)`, 380);
+    slide($("#npArtist"), `translateX(${dir * 26}px)`, 480);
+    if (!swiped) {
+      if (vinyl) slide($("#npLabel"), "scale(.5)", 480);
+      else slide($("#npCoverArt"), `translateX(${dir * 40}px) scale(.94)`, 440);
+    }
+  }
+  if (miniShown()) {
+    slide($("#mini .meta"), `translateX(${dir * 18}px)`, 340);
+    $("#miniCover").animate([{ transform: "scale(.55)", opacity: 0 }, { transform: "none", opacity: 1 }], { duration: 460, easing: SPRING });
+  }
+}
+
+// shared-element move: a copy of `src` travels from one box to another while the real ones hide
+function radiusOf(el, w) {
+  const r = getComputedStyle(el).borderTopLeftRadius || "0";
+  return r.endsWith("%") ? (parseFloat(r) / 100) * w : parseFloat(r) || 0;
+}
+function fly(src, from, to, { dur = 420, easing = EASE, r0 = 8, r1 = 8, hide = [] } = {}) {
+  if (RM() || !src || !from.width || !to.width) return Promise.resolve();
+  const base = to.width >= from.width ? to : from; // the copy is drawn at the bigger size, so it stays sharp
+  const c = src.cloneNode(true);
+  c.removeAttribute("id");
+  c.querySelectorAll("[id]").forEach((x) => x.removeAttribute("id"));
+  c.querySelectorAll("img").forEach((x) => x.removeAttribute("loading"));
+  c.classList.add("flying");
+  c.setAttribute("aria-hidden", "true");
+  Object.assign(c.style, {
+    position: "fixed", left: base.left + "px", top: base.top + "px", width: base.width + "px", height: base.height + "px",
+    margin: "0", zIndex: "45", transformOrigin: "0 0", pointerEvents: "none", transition: "none", opacity: "1", visibility: "visible",
+  });
+  document.body.appendChild(c);
+  const map = (r) => `translate(${r.left - base.left}px, ${r.top - base.top}px) scale(${r.width / base.width})`;
+  hide.forEach((el) => el && (el.style.visibility = "hidden"));
+  const anim = c.animate([
+    { transform: map(from), borderRadius: `${(r0 * base.width) / from.width}px` },
+    { transform: map(to), borderRadius: `${(r1 * base.width) / to.width}px` },
+  ], { duration: dur, easing, fill: "forwards" });
+  return anim.finished.catch(() => {}).then(() => {
+    hide.forEach((el) => el && (el.style.visibility = ""));
+    c.remove();
+  });
+}
+
+// liking: sparks fly off the heart
+function burst(el) {
+  if (RM() || !el) return;
+  const b = document.createElement("span");
+  b.className = "burst";
+  b.innerHTML = "<b></b>" + Array.from({ length: 8 }, (_, i) => `<i style="--a:${i * 45 + 22}deg"></i>`).join("");
+  el.appendChild(b);
+  setTimeout(() => b.remove(), 760);
+}
+function heartPop(x, y) {
+  if (RM()) return;
+  const h = document.createElement("div");
+  h.className = "bigheart";
+  h.style.left = x + "px";
+  h.style.top = y + "px";
+  h.style.setProperty("--r", `${Math.round(Math.random() * 30 - 15)}deg`);
+  const gid = "hg" + newId();
+  h.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><defs><linearGradient id="${gid}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ff3d6e"/><stop offset="1" stop-color="#ff9a3d"/></linearGradient></defs><path fill="url(#${gid})" d="${ICONS.heartf[1].match(/d="([^"]+)"/)[1]}"/></svg>`;
+  document.body.appendChild(h);
+  setTimeout(() => h.remove(), 1000);
+}
+
+// a new song landed: confetti
+function confetti(x, y) {
+  if (RM()) return;
+  const cv = document.createElement("canvas");
+  cv.className = "fx";
+  document.body.appendChild(cv);
+  const W = innerWidth, H = innerHeight, dpr = Math.min(2, window.devicePixelRatio || 1);
+  cv.width = W * dpr;
+  cv.height = H * dpr;
+  const g = cv.getContext("2d");
+  g.scale(dpr, dpr);
+  const cols = ["#ff3d6e", "#ff8a3d", "#ffd23d", "#3ddc97", "#5b8cff", "#c86bff", "#ffffff"];
+  const parts = Array.from({ length: 70 }, () => {
+    const a = -Math.PI / 2 + (Math.random() - 0.5) * 2.1, v = 360 + Math.random() * 560;
+    return { x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, w: 5 + Math.random() * 5, h: 8 + Math.random() * 8,
+      r: Math.random() * 6.3, vr: (Math.random() - 0.5) * 16, c: cols[(Math.random() * cols.length) | 0], dot: Math.random() < 0.28 };
+  });
+  const t0 = performance.now();
+  let last = t0;
+  const step = (now) => {
+    const dt = Math.min(0.033, (now - last) / 1000), age = (now - t0) / 1000;
+    last = now;
+    g.clearRect(0, 0, W, H);
+    g.globalAlpha = Math.max(0, 1 - Math.max(0, age - 1.1) / 0.6);
+    for (const p of parts) {
+      p.vy += 1500 * dt;
+      p.vx *= 1 - 1.4 * dt;
+      p.vy *= 1 - 0.7 * dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.r += p.vr * dt;
+      g.save();
+      g.translate(p.x, p.y);
+      g.rotate(p.r);
+      g.fillStyle = p.c;
+      if (p.dot) { g.beginPath(); g.arc(0, 0, p.w / 2, 0, Math.PI * 2); g.fill(); }
+      else { const f = Math.abs(Math.cos(p.r * 1.7)); g.fillRect(-p.w / 2, (-p.h / 2) * f, p.w, p.h * f + 0.5); } // paper flutter
+      g.restore();
+    }
+    if (age < 1.75) requestAnimationFrame(step); else cv.remove();
+  };
+  requestAnimationFrame(step);
+}
+let lastParty = 0;
+function celebrate(id) {
+  const now = performance.now();
+  if (now - lastParty < 1600) return; // a batch of uploads gets one shower at a time, not a pile-up
+  lastParty = now;
+  const el = document.querySelector(`[data-action="play-job"][data-id="${id}"] > :first-child`);
+  const r = el && el.getBoundingClientRect();
+  if (r && r.width && r.top > 0 && r.top < innerHeight) confetti(r.left + r.width / 2, r.top + r.height / 2);
+  else confetti(innerWidth / 2, 70);
+}
+
+// numbers count up when Home appears
+function countUp(el, delay = 0) {
+  const n = +el.dataset.n;
+  if (!n || RM()) return;
+  el.textContent = "0";
+  const dur = 900 + Math.min(700, n * 3);
+  setTimeout(() => {
+    const t0 = performance.now();
+    const step = (now) => {
+      if (!el.isConnected) return;
+      const p = Math.min(1, (now - t0) / dur);
+      el.textContent = Math.round(n * (1 - Math.pow(1 - p, 4))).toLocaleString();
+      if (p < 1) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  }, delay);
+}
+
+// the mini player follows your finger: swipe sideways to skip, up to open Now Playing
+(() => {
+  const mini = $("#mini");
+  let g = null;
+  const meta = () => mini.querySelector(".meta");
+  mini.addEventListener("touchstart", (e) => {
+    if (e.touches.length > 1 || e.target.closest("button")) { g = null; return; }
+    const t = e.touches[0];
+    g = { x0: t.clientX, y0: t.clientY, dx: 0, dy: 0, axis: null };
+  }, { passive: true });
+  mini.addEventListener("touchmove", (e) => {
+    if (!g) return;
+    const t = e.touches[0];
+    g.dx = t.clientX - g.x0;
+    g.dy = t.clientY - g.y0;
+    if (!g.axis && Math.hypot(g.dx, g.dy) > 10) g.axis = Math.abs(g.dx) > Math.abs(g.dy) ? "x" : "y";
+    if (g.axis === "x" && !RM()) {
+      meta().style.transition = "none";
+      meta().style.transform = `translateX(${g.dx * 0.55}px)`;
+      meta().style.opacity = String(1 - Math.min(0.7, Math.abs(g.dx) / 180));
+    }
+  }, { passive: true });
+  const end = () => {
+    if (!g) return;
+    const m = meta();
+    if (g.axis === "x") {
+      m.style.transition = "transform 320ms var(--ease-out), opacity 240ms";
+      m.style.transform = "";
+      m.style.opacity = "";
+      setTimeout(() => { m.style.transition = ""; }, 340);
+      if (Math.abs(g.dx) > 56 && current()) {
+        if (g.dx < 0) next(false);
+        else if (P.idx > 0) { P.idx--; M.dir = -1; loadAndPlay(); }
+        else audio.currentTime = 0;
+      }
+    } else if (g.axis === "y" && g.dy < -28) openNP();
+    g = null;
+  };
+  mini.addEventListener("touchend", end);
+  mini.addEventListener("touchcancel", end);
+})();
 
 // ---------------------------------------------------------------- sheets --
 const sheetWrap = $("#sheetWrap");
@@ -759,9 +1313,9 @@ function renderHome() {
     </div></section>` : ""}
     <section class="section anim" ${A()}>${secHead("Your stats")}
       <div class="stats">
-        <div class="stat"><b>${T.length}</b><span>${T.length === 1 ? "track" : "tracks"}</span></div>
-        <div class="stat"><b>${stat2[0]}</b><span>${stat2[1]}</span></div>
-        <div class="stat"><b>${T.reduce((a, t) => a + (t.plays || 0), 0)}</b><span>plays</span></div>
+        <div class="stat"><b data-n="${T.length}">${T.length}</b><span>${T.length === 1 ? "track" : "tracks"}</span></div>
+        <div class="stat"><b data-n="${stat2[0]}">${stat2[0]}</b><span>${stat2[1]}</span></div>
+        <div class="stat"><b data-n="${T.reduce((a, t) => a + (t.plays || 0), 0)}">${T.reduce((a, t) => a + (t.plays || 0), 0)}</b><span>plays</span></div>
       </div>
     </section>`;
 }
@@ -846,7 +1400,9 @@ function jobRow(j) {
   if (j.status === "done") { ico = t && coverUrl(t) ? coverHTML(t, "sm") : `<div class="jobico done">${ic("check")}</div>`; status = `<span class="ok">${esc(j.text || "Added to your tracks")}</span>`; }
   else if (j.status === "error") { ico = `<div class="jobico err">${ic("x")}</div>`; status = `<span class="err">${esc(j.error)}</span>`; }
   const tap = j.status === "done" && j.track_id ? `role="button" tabindex="0" data-action="play-job" data-id="${j.track_id}"` : "";
-  return `<div class="row" ${tap}>${ico}
+  const cls = `${j.fresh ? "fresh" : ""} ${j.pop ? "justdone" : ""}`;
+  j.fresh = j.pop = false; // each plays once
+  return `<div class="row ${cls}" ${tap}>${ico}
     <div class="meta"><div class="t"><span>${esc(j.title || j.label)}</span></div><div class="s status">${status}</div>${j.status === "working" ? '<div class="indet"></div>' : ""}</div></div>`;
 }
 
@@ -891,8 +1447,12 @@ function renderAdd() {
 }
 
 const TABS = ["home", "tracks", "playlists", "add"];
+const ORDER = { home: 0, tracks: 1, playlists: 2, playlist: 2.5, liked: 2.5, add: 3 };
+const TITLES = { tracks: "Tracks", playlists: "Playlists", add: "Add sounds" };
+let pageDir = 0, pagePush = false, lastTab = -1;
 function render() {
   const v = route.view;
+  const anim = navAnim;
   ctxs = { all: { ids: lib.tracks.map((t) => t.id), name: "Your Tracks" } };
   animIndex = 0;
   const html = v === "home" ? renderHome()
@@ -909,9 +1469,15 @@ function render() {
   }
   const chipsX = $(".chips") ? $(".chips").scrollLeft : 0;
   const view = $("#view");
-  view.classList.toggle("enter", navAnim);
+  view.classList.toggle("enter", anim);
   navAnim = false;
   view.innerHTML = html;
+  // the new page slides in from the side you're heading towards
+  if (anim && pageDir && !RM()) {
+    view.animate([{ transform: `translateX(${pageDir * (pagePush ? 44 : 22)}px)`, opacity: 0.3 }, { transform: "none", opacity: 1 }],
+      { duration: pagePush ? 440 : 360, easing: EASE });
+  }
+  pageDir = 0;
   for (const [id, [val, a, b]] of Object.entries(keep)) {
     const el = $("#" + id);
     if (!el) continue;
@@ -924,7 +1490,18 @@ function render() {
     if (b.dataset.view === tab) b.setAttribute("aria-current", "page");
     else b.removeAttribute("aria-current");
   });
-  $("#tabInd").style.setProperty("--ti", Math.max(0, TABS.indexOf(tab)));
+  const ti = Math.max(0, TABS.indexOf(tab));
+  $("#tabInd").style.setProperty("--ti", ti);
+  if (ti !== lastTab) {
+    if (lastTab >= 0 && !RM()) { // the tab you picked bounces; the light under it stretches as it slides
+      const icn = document.querySelector(`.tabs button[data-view="${tab}"] .ic`);
+      if (icn) icn.animate([{ transform: "scale(1)" }, { transform: "scale(.8)", offset: 0.3 }, { transform: "scale(1.14)", offset: 0.65 }, { transform: "scale(1)" }], { duration: 480, easing: "ease-out" });
+      $("#tabInd i").animate([{ transform: "scaleX(1)" }, { transform: "scaleX(2.3)", offset: 0.45 }, { transform: "scaleX(1)" }], { duration: 420, easing: "ease-in-out" });
+    }
+    lastTab = ti;
+  }
+  $("#barTitle").textContent = v === "home" ? greeting() : TITLES[v] || "";
+  if (anim && v === "home") document.querySelectorAll(".stat b[data-n]").forEach((el, i) => countUp(el, 280 + i * 90));
   const page = $("#plPage");
   if (page && page.dataset.cover && !colors.has(page.dataset.cover)) {
     dominantColor(page.dataset.cover).then((c) => { if (c && page.isConnected) page.style.setProperty("--tint", c); });
@@ -939,8 +1516,18 @@ function render() {
   bindView();
 }
 
-function onScroll() {
-  document.body.classList.toggle("scrolled", !!$(".stick") && window.scrollY > 260);
+let scrollRaf = 0;
+function onScroll() { if (!scrollRaf) scrollRaf = requestAnimationFrame(applyScroll); }
+function applyScroll() {
+  scrollRaf = 0;
+  const y = Math.max(0, window.scrollY), stick = !!$(".stick");
+  document.body.classList.toggle("scrolled", stick && y > 260);
+  document.body.classList.toggle("bar-on", !stick && y > 52);
+  const hero = $(".pl-hero .cover.xl");
+  if (hero && !RM()) {
+    hero.style.transform = y ? `translateY(${(y * 0.38).toFixed(1)}px) scale(${Math.max(0.72, 1 - y / 900).toFixed(4)})` : "";
+    hero.style.opacity = y ? Math.max(0, 1 - y / 340).toFixed(3) : "";
+  }
 }
 window.addEventListener("scroll", onScroll, { passive: true });
 
@@ -955,6 +1542,7 @@ function renderTabs() {
   $("#btnShuffle").innerHTML = ic("shuffle");
   $("#btnPrev").innerHTML = ic("prev");
   $("#btnNext").innerHTML = ic("next");
+  $("#btnVinyl").innerHTML = ic("disc");
 }
 
 function bindView() {
@@ -970,15 +1558,49 @@ function bindView() {
   });
 }
 
-function go(view, extra = {}) {
+function go(view, extra = {}, fromCover = null) {
   if (view === route.view && !extra.id && window.scrollY > 0) {
-    return window.scrollTo({ top: 0, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+    return window.scrollTo({ top: 0, behavior: RM() ? "auto" : "smooth" });
   }
+  const from = route.view, isPl = (x) => x === "playlist" || x === "liked";
+  pageDir = Math.sign((ORDER[view] ?? 0) - (ORDER[from] ?? 0));
+  pagePush = isPl(view) || isPl(from);
+  // opening a playlist: its cover flies from the card you tapped into the page
+  let fwd = null;
+  if (fromCover && !RM()) {
+    const r = fromCover.getBoundingClientRect();
+    if (r.width && r.bottom > 0 && r.top < innerHeight) fwd = { r, radius: radiusOf(fromCover, r.width) };
+  }
+  // going back: the cover flies home to its card
+  let back = null;
+  if (isPl(from) && view === "playlists" && !RM()) {
+    const hero = $(".pl-hero .cover.xl");
+    const r = hero && hero.getBoundingClientRect();
+    if (r && r.bottom > 0) back = { src: hero.cloneNode(true), r, radius: radiusOf(hero, r.width), id: from === "liked" ? null : route.id };
+  }
+  if (fwd || back) pageDir = 0;
   route = { view, ...extra };
   navAnim = true;
   render();
   window.scrollTo(0, 0);
   onScroll();
+  if (fwd) {
+    const hero = $(".pl-hero .cover.xl");
+    if (hero) {
+      const wrap = hero.closest(".anim");
+      if (wrap) wrap.classList.remove("anim");
+      fly(hero, fwd.r, hero.getBoundingClientRect(), { dur: 480, r0: fwd.radius, r1: radiusOf(hero, hero.offsetWidth), hide: [hero] });
+    }
+  }
+  if (back) {
+    const card = back.id ? $(`.pcard[data-pl="${back.id}"] .cover`) : $('.pcard[data-action="open-liked"] .cover');
+    if (card) {
+      const wrap = card.closest(".anim");
+      if (wrap) wrap.classList.remove("anim");
+      const cr = card.getBoundingClientRect();
+      if (cr.top < innerHeight && cr.bottom > 0) fly(back.src, back.r, cr, { dur: 440, r0: back.radius, r1: radiusOf(card, cr.width), hide: [card] });
+    }
+  }
 }
 
 // ------------------------------------------------------------------ add --
@@ -997,6 +1619,7 @@ function submitLink(text) {
 
 function addJob(job) {
   job.id = newId();
+  job.fresh = true;
   job.status = "queued";
   job.text = "Waiting…";
   jobs.unshift(job);
@@ -1040,9 +1663,11 @@ async function runJobs() {
       job.text = "Added to your tracks · tap to play";
       job.track_id = t.id;
       job.file = null;
+      job.pop = true;
       toast(`Added: ${t.title}`, "check");
+      render();
+      celebrate(t.id);
       if (job.askName) {
-        render();
         const d = await askDetails("Name this track", t);
         if (d) { await saveTrack(t, d); job.title = t.title; }
       }
@@ -1057,6 +1682,7 @@ async function runJobs() {
 
 async function replaceAudio(t, blob) {
   await DB.put("audio", blob, t.id);
+  Viz.forget(t.id);
   const playingThis = P.queue[P.idx] === t.id && audio.src; // keep the current song's URL alive
   if (!playingThis && audioUrls.has(t.id)) URL.revokeObjectURL(audioUrls.get(t.id));
   audioUrls.set(t.id, URL.createObjectURL(blob));
@@ -1144,7 +1770,8 @@ document.addEventListener("click", async (e) => {
     case "show-queue": queueSheet(); break;
     case "sleep": sleepSheet(); break;
     case "sleep-set": closeSheet(); setSleep(+el.dataset.min); break;
-    case "q-jump": P.idx = +el.dataset.i; closeSheet(); loadAndPlay(); break;
+    case "q-jump": P.idx = +el.dataset.i; M.dir = 1; closeSheet(); loadAndPlay(); break;
+    case "vinyl": toggleVinyl(); break;
     case "np-menu": if (current()) trackMenu(current().id); break;
     case "like-current": if (current()) await setLike(current().id, !current().liked); break;
     case "close-sheet": closeSheet(null); break;
@@ -1250,8 +1877,8 @@ document.addEventListener("click", async (e) => {
       go("playlist", { id: pl.id });
       break;
     }
-    case "open-pl": go("playlist", { id: plId }); break;
-    case "open-liked": go("liked"); break;
+    case "open-pl": go("playlist", { id: plId }, el.querySelector(".cover")); break;
+    case "open-liked": go("liked", {}, el.querySelector(".cover")); break;
     case "pl-menu":
       openSheet(`<div class="sheet-title">${esc(plById(plId).name)}</div>
         <button class="opt" data-action="pl-rename" data-pl="${plId}">${ic("edit")} Rename playlist</button>
@@ -1318,6 +1945,7 @@ async function setLike(id, liked) {
       setTimeout(() => el.classList.remove("pop"), 500);
     }
   }
+  if (liked && current() && current().id === id) burst(np.classList.contains("open") ? $("#npLike") : miniShown() ? $("#miniLike") : null);
   toast(liked ? "Added to Liked tracks" : "Removed from Liked tracks", liked ? "heartf" : "heart");
 }
 
@@ -1343,7 +1971,9 @@ async function setLike(id, liked) {
   // Android share sheet -> ?url=… / ?text=…
   const params = new URLSearchParams(location.search);
   const shared = [params.get("url"), params.get("text"), params.get("title")].filter(Boolean).join(" ");
-  navAnim = true;
+  const intro = $("#intro");
+  const introOn = !!intro && getComputedStyle(intro).display !== "none";
+  navAnim = !introOn;
   if (shared) {
     history.replaceState({}, "", location.pathname);
     route = { view: "add" };
@@ -1354,5 +1984,19 @@ async function setLike(id, liked) {
   }
   renderPlayer();
   renderProgress();
+  if (introOn) {
+    const done = () => {
+      if (intro.classList.contains("out")) return;
+      intro.classList.add("out");
+      setTimeout(() => intro.remove(), 460);
+      const v = $("#view"); // now let the page rise in
+      v.classList.remove("enter");
+      void v.offsetWidth;
+      v.classList.add("enter");
+      if (route.view === "home") document.querySelectorAll(".stat b[data-n]").forEach((el, i) => countUp(el, 300 + i * 90));
+    };
+    intro.addEventListener("pointerdown", done);
+    setTimeout(done, Math.max(0, 1150 - performance.now()));
+  } else if (intro) intro.remove();
   setTimeout(maintainLibrary, 3000);
 })();

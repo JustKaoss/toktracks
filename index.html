@@ -11,10 +11,15 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="icon" href="icon-192.png">
-<link rel="stylesheet" href="style.css?v=4">
+<link rel="stylesheet" href="style.css?v=5">
 <title>TokTracks</title>
 </head>
 <body>
+<div id="intro" class="intro" aria-hidden="true">
+  <svg class="intro-logo" viewBox="0 0 512 512"><defs><linearGradient id="ilg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ff3d6e"/><stop offset="1" stop-color="#ff8a3d"/></linearGradient></defs><circle cx="256" cy="256" r="256" fill="url(#ilg)"/><g fill="#0c0c10"><rect style="--k:0" x="126" y="213" width="37" height="86" rx="18.5"/><rect style="--k:1" x="190" y="141" width="37" height="230" rx="18.5"/><rect style="--k:2" x="253" y="98" width="37" height="317" rx="18.5"/><rect style="--k:3" x="317" y="170" width="37" height="173" rx="18.5"/><rect style="--k:4" x="380" y="227" width="37" height="58" rx="18.5"/></g></svg>
+  <div class="intro-name">TokTracks</div>
+</div>
+<div class="bar" id="bar" aria-hidden="true"><b id="barTitle"></b></div>
 <main id="view"></main>
 
 <div id="mini" class="mini hidden" data-action="open-np" role="button" tabindex="0" aria-label="Open now playing">
@@ -29,7 +34,7 @@
 </div>
 
 <nav class="tabs" aria-label="Main">
-  <span class="tab-ind" id="tabInd" aria-hidden="true"></span>
+  <span class="tab-ind" id="tabInd" aria-hidden="true"><i></i></span>
   <button data-action="go" data-view="home"></button>
   <button data-action="go" data-view="tracks"></button>
   <button data-action="go" data-view="playlists"></button>
@@ -37,14 +42,25 @@
 </nav>
 
 <section id="np" class="np" aria-hidden="true" aria-label="Now playing">
-  <div class="np-bg" id="npBg" aria-hidden="true"><img id="npBgImg" alt="" hidden></div>
+  <div class="np-bg" id="npBg" aria-hidden="true"></div>
   <div class="np-inner">
     <header class="np-head">
       <button class="icon" data-action="close-np" id="npDown" aria-label="Close"></button>
       <div class="np-from"><span>Playing from</span><b id="npCtx">Your Tracks</b></div>
       <button class="icon" data-action="np-menu" id="npMore" aria-label="More"></button>
     </header>
-    <div class="np-cover" id="npCover"></div>
+    <div class="np-cover" id="npCover">
+      <div class="np-art" id="npArt">
+        <img class="glow" id="npGlow" alt="" hidden>
+        <div class="cover" id="npCoverArt"></div>
+        <canvas class="ring" id="npRing" aria-hidden="true"></canvas>
+        <div class="vinyl" aria-hidden="true">
+          <div class="disc" id="npDisc"><div class="label" id="npLabel"></div></div>
+          <div class="sheen"></div>
+          <svg class="arm" viewBox="0 0 100 100"><defs><linearGradient id="armg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f4f4f7"/><stop offset="1" stop-color="#9a9aa6"/></linearGradient></defs><circle cx="86" cy="12" r="8.5" fill="#1d1d23" stroke="rgba(255,255,255,.18)" stroke-width="1"/><circle cx="86" cy="12" r="3.4" fill="url(#armg)"/><path d="M86 12 L79 60 Q77.5 70 70 76" fill="none" stroke="url(#armg)" stroke-width="2.6" stroke-linecap="round"/><rect x="63.5" y="72.5" width="10" height="6" rx="1.6" transform="rotate(-38 68.5 75.5)" fill="#e9e9ef"/></svg>
+        </div>
+      </div>
+    </div>
     <div class="np-info">
       <div class="meta">
         <div class="np-title" id="npTitle"></div>
@@ -52,8 +68,11 @@
       </div>
       <button class="icon" data-action="like-current" id="npLike" aria-label="Like"></button>
     </div>
-    <div class="seek">
-      <input type="range" id="seek" min="0" max="1000" value="0" aria-label="Seek">
+    <div class="seek" id="seekBox">
+      <div class="wavebox" id="waveBox">
+        <canvas id="wave" aria-hidden="true"></canvas>
+        <input type="range" id="seek" min="0" max="1000" value="0" aria-label="Seek">
+      </div>
       <div class="times"><span id="tCur">0:00</span><span id="tDur">0:00</span></div>
     </div>
     <div class="controls">
@@ -65,6 +84,7 @@
     </div>
     <div class="np-foot">
       <button class="chip" data-action="sleep" id="btnSleep" aria-label="Sleep timer"></button>
+      <button class="chip round" data-action="vinyl" id="btnVinyl" aria-label="Vinyl mode" aria-pressed="false"></button>
       <button class="chip" data-action="show-queue" id="btnQueue"></button>
     </div>
   </div>
@@ -76,9 +96,10 @@
 </div>
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
 <audio id="audio" preload="auto" playsinline></audio>
-<script src="db.js?v=4"></script>
-<script src="remux.js?v=4"></script>
-<script src="extract.js?v=4"></script>
-<script src="app.js?v=4"></script>
+<script src="db.js?v=5"></script>
+<script src="remux.js?v=5"></script>
+<script src="extract.js?v=5"></script>
+<script src="viz.js?v=5"></script>
+<script src="app.js?v=5"></script>
 </body>
 </html>
